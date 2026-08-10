@@ -1,3 +1,10 @@
+import {
+  mkdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
 import { decode } from "@toon-format/toon";
 import { describe, expect, it } from "vitest";
 import {
@@ -9,6 +16,16 @@ import {
   updateCommand,
 } from "../../src/commands/crud.js";
 import { makeBacklog } from "../helpers.js";
+
+function fileSnapshot(path: string): object {
+  const stat = statSync(path);
+  return {
+    bytes: readFileSync(path, "utf8"),
+    mode: stat.mode,
+    size: stat.size,
+    mtimeMs: stat.mtimeMs,
+  };
+}
 
 describe("crud commands", () => {
   describe("add", () => {
@@ -592,6 +609,118 @@ describe("crud commands", () => {
         expect(full).not.toContain("use --full");
       } finally {
         b.cleanup();
+      }
+    });
+
+    it("returns an active opt-in hit without opening the archive", async () => {
+      const b = makeBacklog();
+      try {
+        mkdirSync(join(b.dir, "done-archive.md"));
+
+        const out = decode(
+          await showCommand(["cert-cleanup", "--include-archive"], b.ctx),
+        ) as { task: { id: string; source: string } };
+        expect(out.task).toMatchObject({
+          id: "cert-cleanup",
+          source: "active",
+        });
+
+        await expect(
+          showCommand(["absent-q1", "--include-archive"], b.ctx),
+        ).rejects.not.toMatchObject({ code: "NOT_FOUND" });
+      } finally {
+        b.cleanup();
+      }
+    });
+
+    it("reads the default archive first match with full canonical output and no writes", async () => {
+      const b = makeBacklog();
+      const archivePath = join(b.dir, "done-archive.md");
+      const body = `first body ${"x".repeat(700)} end-marker`;
+      const archive = [
+        "# Done archive",
+        "",
+        "## Archived 2026-07-01",
+        "- [?] durable-c1 - noncanonical raw note",
+        "- [x] durable-c1 - first completion (repo: firstmate) (kind: captain) (priority: 1) (done 2026-07-01)",
+        `  ${body}`,
+        "",
+        "## Archived 2026-07-02",
+        "- [x] durable-c1 - second completion (done 2026-07-02)",
+        "",
+      ].join("\n");
+      try {
+        writeFileSync(archivePath, archive, "utf8");
+        const before = {
+          active: fileSnapshot(b.path),
+          archive: fileSnapshot(archivePath),
+        };
+
+        await expect(showCommand(["durable-c1"], b.ctx)).rejects.toMatchObject({
+          code: "NOT_FOUND",
+        });
+
+        const compact = decode(
+          await showCommand(["durable-c1", "--include-archive"], b.ctx),
+        ) as { task: { body: string } };
+        expect(compact.task.body).not.toContain("end-marker");
+
+        const full = decode(
+          await showCommand(
+            ["durable-c1", "--include-archive", "--full"],
+            b.ctx,
+          ),
+        ) as {
+          task: Record<string, unknown> & {
+            id: string;
+            title: string;
+            source: string;
+            body: string;
+          };
+        };
+        expect(full.task).toMatchObject({
+          id: "durable-c1",
+          title: "first completion",
+          source: "archive",
+          state: "done",
+          kind: "captain",
+          repo: "firstmate",
+          priority: 1,
+          closed: "2026-07-01",
+          body,
+        });
+        expect(fileSnapshot(b.path)).toEqual(before.active);
+        expect(fileSnapshot(archivePath)).toEqual(before.archive);
+      } finally {
+        b.cleanup();
+      }
+    });
+
+    it("preserves structured errors for malformed archives and true misses", async () => {
+      const malformed = makeBacklog();
+      try {
+        writeFileSync(
+          join(malformed.dir, "done-archive.md"),
+          "## Archived 2026-07-01\n- [x] malformed-c1 - missing metadata (kind: public-followup) (done 2026-07-01)\n",
+          "utf8",
+        );
+        await expect(
+          showCommand(["malformed-c1", "--include-archive"], malformed.ctx),
+        ).rejects.toMatchObject({
+          code: "VALIDATION_ERROR",
+          message: expect.stringContaining("missing public-followup metadata"),
+        });
+      } finally {
+        malformed.cleanup();
+      }
+
+      const absent = makeBacklog();
+      try {
+        await expect(
+          showCommand(["absent-c1", "--include-archive"], absent.ctx),
+        ).rejects.toMatchObject({ code: "NOT_FOUND" });
+      } finally {
+        absent.cleanup();
       }
     });
 
