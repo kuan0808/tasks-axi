@@ -39,6 +39,7 @@ import type {
   PruneOptions,
   PruneResult,
   Store,
+  TaskLookupResult,
 } from "../store.js";
 import { atomicWrite, readFileSafe, withLock, withLocks } from "./lock.js";
 import {
@@ -49,6 +50,7 @@ import {
   deriveLinks,
   extractTags,
   parseBacklog,
+  parseDoneArchive,
   renderBacklog,
   renderTaskLines,
 } from "./markdown-grammar.js";
@@ -354,6 +356,10 @@ export class MarkdownStore implements Store {
     return parseBacklog(this.loadSource() ?? "");
   }
 
+  private loadArchive(): BacklogDoc {
+    return parseDoneArchive(readFileSafe(this.archivePath) ?? "");
+  }
+
   private loadForUpdate(): LoadedBacklogDoc {
     const source = this.loadSource();
     return { doc: parseBacklog(source ?? ""), source };
@@ -419,6 +425,18 @@ export class MarkdownStore implements Store {
   async get(id: string): Promise<Task | null> {
     const found = this.findEntry(this.load(), id);
     return found ? found.entry.task : null;
+  }
+
+  async lookup(
+    id: string,
+    includeArchive = false,
+  ): Promise<TaskLookupResult | null> {
+    const active = this.findEntry(this.load(), id);
+    if (active) return { task: active.entry.task, source: "active" };
+    if (!includeArchive) return null;
+
+    const archived = this.findEntry(this.loadArchive(), id);
+    return archived ? { task: archived.entry.task, source: "archive" } : null;
   }
 
   async list(query: TaskQuery): Promise<{ items: Task[]; total: number }> {

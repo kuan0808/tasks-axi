@@ -77,10 +77,37 @@ describe("CLI entrypoint", () => {
     expect(c.read()).toContain("id: cert-cleanup");
   });
 
-  it("honors aliases (view = show)", async () => {
+  it("honors aliases while keeping ordinary show output backward-compatible", async () => {
     const c = capture();
     await main({ argv: ["view", "cert-cleanup"], stdout: c.stdout });
-    expect(c.read()).toContain("id: cert-cleanup");
+    const task = (decode(c.read()) as { task: Record<string, unknown> }).task;
+    expect(task.id).toBe("cert-cleanup");
+    expect(task.source).toBeUndefined();
+  });
+
+  it("uses the configured Done archive for opt-in lookup", async () => {
+    process.chdir(dir);
+    writeFileSync(
+      join(dir, ".tasks.toml"),
+      '[markdown]\narchive = "custom-done-history.md"\n',
+      "utf8",
+    );
+    writeFileSync(
+      join(dir, "custom-done-history.md"),
+      "## Archived 2026-07-02\n- [x] configured-c1 - configured result (done 2026-07-02)\n",
+      "utf8",
+    );
+    const c = capture();
+
+    await main({
+      argv: ["show", "configured-c1", "--include-archive"],
+      stdout: c.stdout,
+    });
+
+    expect(
+      (decode(c.read()) as { task: Record<string, unknown> }).task,
+    ).toMatchObject({ id: "configured-c1", source: "archive" });
+    expect(process.exitCode).toBeFalsy();
   });
 
   it("reports malformed task ids as validation errors", async () => {
@@ -214,6 +241,14 @@ describe("CLI entrypoint", () => {
     const c = capture();
     await main({ argv: ["done", "--help"], stdout: c.stdout });
     expect(c.read()).toContain("usage: tasks-axi done");
+  });
+
+  it("documents archive lookup in show help", async () => {
+    const c = capture();
+    await main({ argv: ["show", "--help"], stdout: c.stdout });
+    expect(c.read()).toContain("--include-archive");
+    expect(c.read()).toContain("active first");
+    expect(c.read()).toContain("read-only");
   });
 
   it("returns focused help for a public-followup subcommand", async () => {
